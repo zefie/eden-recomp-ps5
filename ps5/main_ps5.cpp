@@ -5,7 +5,7 @@
 //   PPSA58411/userdata/gamecode     the game's code, made from the image on the first start
 //   PPSA58411/userdata/start.txt    how the last start went, up to the game's first picture
 //   PPSA58411/userdata/args.txt     optional, one extra setting per line:
-//                                   scale=1, 2 or 3 draws at 720p, 1440p or 4K (the default); rumble=0 to 100;
+//                                   scale=1, 2 or 3 draws at 720p, 1440p (the default) or 4K; rumble=0 to 100;
 //                                   skip_intro=1 leaves out logos, prologue and opening movie;
 //                                   online=0 turns the leaderboards off;
 //                                   server=https://... is another leaderboard server;
@@ -264,9 +264,12 @@ int main() {
                                         "--log.flush_level=debug",
                                         // Shaders declare exports of up to 16 MB and write little of that. Copied back from an
                                         // older frame, the rest wiped newer data: sounds, and with them the game.
-                                        "--gpu.xenos.readback_memexport=false"};
+                                        "--gpu.xenos.readback_memexport=false",
+                                        // A frame goes to the GPU in one piece. The driver takes the first part of the next
+                                        // one only when the last is drawn, and the game's frame waited for that: 30 fps in 4K.
+                                        "--gpu.vulkan.submit_on_primary_buffer_end=false"};
   if (access(ui.c_str(), R_OK) == 0) arguments.push_back("--title.game_vfs_overlay=" + ui);
-  int scale = 3;
+  int scale = 2;
   bool online = true;
   std::ifstream extra(user + "/args.txt");
   for (std::string line; std::getline(extra, line);) {

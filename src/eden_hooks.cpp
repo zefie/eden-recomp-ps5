@@ -24,6 +24,7 @@
 
 #include <time.h>
 
+#include <rex/test_events.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/hook.h>
 #include <rex/ui/ui_system.h>
@@ -350,7 +351,9 @@ REX_HOOK_RAW(sub_82E658D0) {
   if (!changed) LeaveOutKinect(base);
   changed = true;
   EdenOnlineFrame(base);
+  if (rex::AreTestEventsOn()) rex::AddTestEvent("game hands over its frame");
   __imp__sub_82E658D0(ctx, base);
+  if (rex::AreTestEventsOn()) rex::AddTestEvent("game starts its next frame");
   // EDEN_SLOW_FRAMES names a file for the frames that took longer than one and a half of the display's
   // Every start adds to it.
   static std::FILE* const slow = [] {

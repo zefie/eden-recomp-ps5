@@ -16,7 +16,8 @@ It runs on a jailbroken PS5. There is no release yet.
 | Matrix and Evolution | played to the end |
 | Beauty, Passion, Journey, Hope | not tried on the console yet |
 | Sound, saves, vibration | work |
-| 4K | the default; `scale=1` or `scale=2` in `args.txt` for less |
+| 1440p | the default, 60 fps |
+| 4K | for testing, with `scale=3` in `args.txt`: 60 fps in the garden, the stages are not measured yet |
 | Online leaderboards | work, on a server of your own |
 | Kinect | not there, and its menu entries are left out |
 
@@ -28,7 +29,7 @@ files are made on the console from the player's disc image.
 
 `userdata/args.txt` next to `eboot.bin`, one per line:
 
-- `scale=1`, `2` or `3`: draws in 720p, 1440p or 4K (the default)
+- `scale=1`, `2` or `3`: draws in 720p, 1440p (the default) or 4K
 - `skip_intro=1`: leaves out the logos, the story text and the opening movie
 - `tutorial=1`: brings back the tutorials in the middle of a stage
 - `rumble=0` to `100`: vibration strength in percent

@@ -282,6 +282,37 @@ index d3f0a69..ee316a8 100644
      auto [p, error] = portable_float_from_chars(range.data(), range.data() + range.size(), result);
  #else
      auto [p, error] = std::from_chars(range.data(), range.data() + range.size(), result,
+diff --git a/include/rex/test_events.h b/include/rex/test_events.h
+new file mode 100644
+index 0000000..132c527
+--- /dev/null
++++ b/include/rex/test_events.h
+@@ -0,0 +1,25 @@
++/**
++ * @file        rex/test_events.h
++ * @brief       For tests: what the CPU does while the frames of a record are timed.
++ */
++
++#pragma once
++
++#include <string>
++#include <utility>
++#include <vector>
++
++#include <rex/types.h>
++
++namespace rex {
++
++/** Milliseconds of a steady clock. */
++REX_API double TestClock();
++REX_API bool AreTestEventsOn();
++/** Starts to collect, or stops. */
++REX_API void SetTestEventsOn(bool on);
++/** Adds an event with the calling thread's number. Any thread. */
++REX_API void AddTestEvent(const std::string& what);
++REX_API std::vector<std::pair<double, std::string>> TakeTestEvents();
++
++}  // namespace rex
 diff --git a/include/rex/ui/ui_system.h b/include/rex/ui/ui_system.h
 index d78d1a9..d418078 100644
 --- a/include/rex/ui/ui_system.h
@@ -496,6 +527,53 @@ index 05cd832..100fba3 100644
    find_package(Iconv REQUIRED)
    target_link_libraries(rexbase PUBLIC Iconv::Iconv)
  endif ()
+diff --git a/src/base/clock.cpp b/src/base/clock.cpp
+index 2606485..155dc5c 100644
+--- a/src/base/clock.cpp
++++ b/src/base/clock.cpp
+@@ -18,6 +18,7 @@
+ #include <utility>
+ 
+ #include <rex/chrono.h>
++#include <rex/test_events.h>
+ #include <rex/math.h>
+ #include <rex/platform.h>
+ #include <rex/settings_registry.h>
+@@ -26,6 +27,34 @@
+ 
+ namespace rex {
+ 
++namespace {
++std::atomic<bool> g_test_events_on{false};
++std::mutex g_test_events_mutex;
++std::vector<std::pair<double, std::string>> g_test_events;
++}  // namespace
++
++double TestClock() {
++  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++bool AreTestEventsOn() { return g_test_events_on.load(std::memory_order_relaxed); }
++
++void SetTestEventsOn(bool on) { g_test_events_on = on; }
++
++void AddTestEvent(const std::string& what) {
++  if (!AreTestEventsOn()) return;
++  static std::atomic<int> threads{0};
++  thread_local const int number = ++threads;
++  const double now = TestClock();
++  std::lock_guard<std::mutex> lock(g_test_events_mutex);
++  if (g_test_events.size() < 20000) g_test_events.emplace_back(now, "t" + std::to_string(number) + " " + what);
++}
++
++std::vector<std::pair<double, std::string>> TakeTestEvents() {
++  std::lock_guard<std::mutex> lock(g_test_events_mutex);
++  return std::exchange(g_test_events, {});
++}
++
+ ClockSettings& GetClockSettings() {
+   static ClockSettings& settings = [] -> ClockSettings& {
+     static ClockSettings owner;
 diff --git a/src/base/clock_posix.cpp b/src/base/clock_posix.cpp
 index a2266e5..0ac091d 100644
 --- a/src/base/clock_posix.cpp
@@ -4050,10 +4128,26 @@ index 07f161e..47ed90b 100644
      bool ext_KHR_android_surface = false;
  #endif
 diff --git a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
-index 34c3352..66c8b94 100644
+index 34c3352..ba6a523 100644
 --- a/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
 +++ b/src/gpu/xenos/host/vulkan/vulkan_presenter.cpp
-@@ -39,6 +39,12 @@
+@@ -9,6 +9,7 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <cstdlib>
+ #include <algorithm>
+ #include <atomic>
+ #include <cstddef>
+@@ -21,6 +22,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include <rex/test_events.h>
+ #include <rex/assert.h>
+ #include <rex/logging/log_category.h>
+ #include <rex/math.h>
+@@ -39,6 +41,12 @@
  #include <rex/platform/perf.h>
  #include "gpu/xenos/host/present_policy.h"
  
@@ -4066,7 +4160,7 @@ index 34c3352..66c8b94 100644
  namespace rex {
  namespace gpu {
  namespace vulkan {
-@@ -168,6 +174,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+@@ -168,6 +176,11 @@ gpu::Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
      type_flags |= gpu::Surface::kTypeFlagCAMetalLayer;
    }
  #endif
@@ -4078,7 +4172,7 @@ index 34c3352..66c8b94 100644
  #if REX_PLATFORM_ANDROID
    if (instance_extensions.ext_KHR_android_surface) {
      type_flags |= gpu::Surface::kTypeFlagAndroidNativeWindow;
-@@ -346,6 +357,51 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
+@@ -346,6 +359,51 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
              instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
        } break;
  #endif
@@ -4130,10 +4224,34 @@ index 34c3352..66c8b94 100644
  #if REX_PLATFORM_ANDROID
        case gpu::Surface::kTypeIndexAndroidNativeWindow: {
          auto& android_surface = static_cast<const gpu::NativeSurface&>(new_surface);
-@@ -1467,6 +1523,11 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+@@ -1402,6 +1460,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+   command_buffers[command_buffer_count++] = draw_command_buffer;
+   VkSemaphore present_semaphore =
+       paint_context_.swapchain_present_semaphores[swapchain_image_index];
++  if (rex::AreTestEventsOn()) rex::AddTestEvent("picture: submits");
+   VkSubmitInfo submit_info;
+   submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+   submit_info.pNext = nullptr;
+@@ -1462,11 +1521,27 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
+   present_info.pImageIndices = &swapchain_image_index;
+   present_info.pResults = nullptr;
+   VkResult present_result;
++#if REX_PLATFORM_PS5
++  // The present waits until the picture is drawn, and with the queue taken the next frame's commands could not be sent
++  // all that time. So the wait is here, and the present has nothing left to wait for.
++  static const bool wait_in_present = std::getenv("REX_WAIT_IN_PRESENT") != nullptr;  // for tests: as before
++  if (!wait_in_present) {
++    paint_context_.submission_tracker.AwaitAllSubmissionsCompletion();
++  }
++#endif
++  if (rex::AreTestEventsOn()) rex::AddTestEvent("picture: drawn, taking the queue to show it");
+   {
+     const VulkanDevice::Queue::Acquisition queue_acquisition =
          vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
++    if (rex::AreTestEventsOn()) rex::AddTestEvent("picture: has the queue");
      present_result = dfn.vkQueuePresentKHR(queue_acquisition.GetQueue(), &present_info);
    }
++  if (rex::AreTestEventsOn()) rex::AddTestEvent("picture: shown");
 +#if REX_PLATFORM_PS5
 +  if (present_result == VK_SUCCESS || present_result == VK_SUBOPTIMAL_KHR) {
 +    rex_ps5_on_screen = true;
@@ -4679,13 +4797,15 @@ index fdf2b37..da24c80 100644
  
    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
-index 4b9aaf2..39ff1b2 100644
+index 4b9aaf2..1626c89 100644
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -9,7 +9,10 @@
+@@ -9,7 +9,12 @@
   * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
   */
  
++#include <chrono>
++#include <atomic>
 +#include <map>
 +#include <set>
  #include <algorithm>
@@ -4693,7 +4813,15 @@ index 4b9aaf2..39ff1b2 100644
  #include <array>
  #include <bit>
  #include <cstdint>
-@@ -1843,8 +1846,124 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
+@@ -26,6 +31,7 @@
+ #include <SPIRV/GlslangToSpv.h>
+ #include <glslang/Public/ShaderLang.h>
+ #include <glslang/build_info.h>
++#include <rex/test_events.h>
+ #include <rex/assert.h>
+ #include <rex/platform/perf.h>
+ #include <rex/bit.h>
+@@ -1843,8 +1849,134 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
    gamma_ramp_pwl_current_frame_ = UINT32_MAX;
  }
  
@@ -4727,6 +4855,13 @@ index 4b9aaf2..39ff1b2 100644
 +// copy the screen between formats, 4 waits for the GPU after every copy.
 +int g_gpu_test = 0;
 +static std::FILE* g_record = nullptr;
++static constexpr u32 kMaxStamps = 4096;
++static VkQueryPool g_stamp_pool = VK_NULL_HANDLE;  // while a record has its times taken
++static std::vector<std::string> g_stamps;
++static std::vector<double> g_stamp_asked;  // on the CPU's clock
++static std::string g_stamp_path;
++static int g_stamp_frames = 0;
++static bool g_stamps_wanted = false;
 +static int g_record_frames = 0;
 +static std::set<u64> g_recorded;
 +static void TestRecordFrame() {
@@ -4739,6 +4874,7 @@ index 4b9aaf2..39ff1b2 100644
 +    }
 +    std::fclose(g_record);
 +    g_record = g_resolve_record = nullptr;
++    g_stamps_wanted = true;  // the frames after the record, as writing it takes time too
 +  }
 +  if (TestSkipsFrame()) return;  // on the PC most frames are left out
 +  static const std::string trigger = std::string(path) + ".now";
@@ -4756,6 +4892,7 @@ index 4b9aaf2..39ff1b2 100644
 +  }
 +  static int number = 0;
 +  g_record = std::fopen(std::format("{}-{}.txt", path, ++number).c_str(), "wb");
++  g_stamp_path = std::format("{}-{}-times.txt", path, number);
 +  g_resolve_record = g_record;
 +  g_record_frames = 2;
 +  g_recorded.clear();
@@ -4814,11 +4951,12 @@ index 4b9aaf2..39ff1b2 100644
 +  const bool skipped_frame = TestSkipsFrame();
 +  ++g_test_frame;
 +  TestRecordFrame();
++  if (g_stamps_wanted || g_stamp_pool != VK_NULL_HANDLE) TestTimesFrame();
 +  if (skipped_frame) return;
    REX_PROFILE_SCOPE("Swap");
    REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
    vertex_buffers_in_sync_[0] = 0;
-@@ -1969,7 +2088,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1969,7 +2101,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
            frontbuffer_width_scaled, frontbuffer_height_scaled);
      }
    }
@@ -4827,7 +4965,7 @@ index 4b9aaf2..39ff1b2 100644
        "XELOG_GPU PRESENT: swap_texture_view={:p} packet_size={}x{} src_size={}x{} "
        "src_unscaled={}x{} guest_output_size={}x{} format={}",
        static_cast<void*>(swap_texture_view), frontbuffer_width, frontbuffer_height,
-@@ -2591,6 +2710,16 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
+@@ -2591,6 +2723,16 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
    return true;
  }
  
@@ -4844,7 +4982,7 @@ index 4b9aaf2..39ff1b2 100644
  bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
    REX_ASSERT(submission_open_);
    SplitPendingBarrier();
-@@ -3123,6 +3252,41 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+@@ -3123,6 +3265,41 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
  
  bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                         IndexBuffer* index_buffer_info, bool major_mode_explicit) {
@@ -4886,7 +5024,7 @@ index 4b9aaf2..39ff1b2 100644
    const xenos::RegisterFile& regs = *register_file_;
    auto draw_fail = [&](const char* stage) {
      auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
-@@ -3200,6 +3364,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3200,6 +3377,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
        return true;
      }
    }
@@ -4899,7 +5037,23 @@ index 4b9aaf2..39ff1b2 100644
    if (memexport_used_pixel) {
      if (!device_properties.fragmentStoresAndAtomics) {
        REXGPU_FAIL(false,
-@@ -3395,6 +3565,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3360,6 +3543,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+       vertex_shader->GetForcedFilteringTextureMaskAfterTranslation() |
+       (pixel_shader != nullptr ? pixel_shader->GetForcedFilteringTextureMaskAfterTranslation() : 0);
+   texture_cache_->RequestTextures(used_texture_mask, forced_filtering_texture_mask);
++  if (g_stamp_pool != VK_NULL_HANDLE) TestStamp("textures");
+   texture_cache_->LogDimensionMismatches(used_texture_mask,
+                                          vertex_shader->GetTextureMasksByDimension());
+   if (pixel_shader != nullptr) {
+@@ -3378,6 +3562,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     return draw_fail("render_target_update");
+   }
+   REX_PROFILE_GPU_RUN(deferred_command_buffer_.GetProfileZones(), "Draws");
++  if (g_stamp_pool != VK_NULL_HANDLE) TestStamp("targets");
+ 
+   // The pipeline needs the render target cache render pass and translates the shaders.
+   VkPipeline pipeline;
+@@ -3395,6 +3580,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    // Reload the handle state to see creation that finished or failed since configuration.
    pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                  &pipeline_is_placeholder);
@@ -4911,7 +5065,17 @@ index 4b9aaf2..39ff1b2 100644
    if (pipeline_is_placeholder) {
      REX_PERF_INC("async_placeholder_draws_skipped");
      frame_used_async_placeholder_pipeline_ = true;
-@@ -3657,14 +3832,25 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3651,20 +3841,35 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+     deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
+                                               0, 0, 0);
+   }
++  if (g_stamp_pool != VK_NULL_HANDLE) {
++    TestStamp(std::format("draw {:08X} {:08X} n {} surf {:08X}", static_cast<u32>(vertex_shader->GetUcodeDataHash() >> 32),
++                          pixel_shader ? static_cast<u32>(pixel_shader->GetUcodeDataHash() >> 32) : 0u, index_count, regs[0x2000]));
++  }
+   // A memexport readback may await the queue, ending the submission, so the draw's scratch
+   // buffer must be released first.
+   guest_dma_index_scratch_buffer = ScratchBufferAcquisition();
  
    if (memexport_whole_memory) {
      // An export may write outside the known streams, so invalidation covers all of memory.
@@ -4939,7 +5103,7 @@ index 4b9aaf2..39ff1b2 100644
    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
      u32 memexport_total_size = 0;
      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-@@ -3923,13 +4109,118 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -3923,13 +4128,176 @@ bool VulkanCommandProcessor::IssueCopy() {
  
    ReadbackResolveMode readback_mode =
        GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
@@ -4960,6 +5124,7 @@ index 4b9aaf2..39ff1b2 100644
 +      const u64 key = u64(r[0x2319]) << 32 | (r[0x231B] ^ r[0x2318] << 20);
 +      if (seen[key]++ < 2) std::fprintf(stderr, "[copy] %u dest %08X written %08X+%X control %08X info %08X pitch %08X color %08X %08X %08X surf %08X\n", g_test_frame, r[0x2319], written_address, written_length, r[0x2318], r[0x231B], r[0x231A], r[0x2001], r[0x2003], r[0x2004], r[0x2000]);
 +    }
++    if (g_stamp_pool != VK_NULL_HANDLE) TestStamp(std::format("copy to {:08X}+{:X}", written_address, written_length));
 +    if (resolved && written_length) CopySmallScaledResolve(written_address, written_length);
 +    if (g_gpu_test == 4) (void)AwaitAllQueueOperationsCompletion();
 +    return resolved;
@@ -4981,6 +5146,63 @@ index 4b9aaf2..39ff1b2 100644
 +    }
    }
 +  return copied;
++}
++
++void VulkanCommandProcessor::TestStamp(std::string label) {
++  if (g_stamp_pool == VK_NULL_HANDLE || g_stamps.size() >= kMaxStamps) return;
++  deferred_command_buffer_.CmdVkWriteTimestamp(g_stamp_pool, static_cast<u32>(g_stamps.size()));
++  g_stamps.push_back(std::move(label));
++  g_stamp_asked.push_back(rex::TestClock());
++}
++
++void VulkanCommandProcessor::TestTimesFrame() {
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
++  const VkDevice device = vulkan_device->GetDevice();
++  if (g_stamp_pool != VK_NULL_HANDLE) {
++    if (--g_stamp_frames > 0) {
++      TestStamp("frame");
++      return;
++    }
++    rex::SetTestEventsOn(false);
++    std::vector<u64> ticks(g_stamps.size());
++    if (AwaitAllQueueOperationsCompletion() && !ticks.empty() &&
++        dfn.vkGetQueryPoolResults(device, g_stamp_pool, 0, static_cast<u32>(ticks.size()), ticks.size() * sizeof(u64), ticks.data(),
++                                  sizeof(u64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
++      if (std::FILE* file = std::fopen(g_stamp_path.c_str(), "wb")) {
++        // GPU ms since the start, GPU ms of the step, CPU ms when it was asked for
++        const double period = vulkan_device->GetProperties().timestampPeriod;
++        for (size_t i = 0; i < ticks.size(); ++i) {
++          std::fprintf(file, "gpu %10.3f %9.3f %10.3f %s\n", static_cast<double>(static_cast<i64>(ticks[i] - ticks[0])) * period / 1e6,
++                       i ? static_cast<double>(static_cast<i64>(ticks[i] - ticks[i - 1])) * period / 1e6 : 0.0, g_stamp_asked[i] - g_stamp_asked[0],
++                       g_stamps[i].c_str());
++        }
++        for (const auto& [at, what] : rex::TakeTestEvents()) std::fprintf(file, "cpu %10.3f %s\n", at - g_stamp_asked[0], what.c_str());
++        std::fclose(file);
++      }
++    } else {
++      REXGPU_WARN("The times of the recorded frame are not to be had");
++    }
++    dfn.vkDestroyQueryPool(device, g_stamp_pool, nullptr);
++    g_stamp_pool = VK_NULL_HANDLE;
++    g_stamps.clear();
++    g_stamp_asked.clear();
++  } else if (g_stamps_wanted) {
++    g_stamps_wanted = false;
++    VkQueryPoolCreateInfo info = {};
++    info.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
++    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
++    info.queryCount = kMaxStamps;
++    if (!BeginSubmission(true) || dfn.vkCreateQueryPool(device, &info, nullptr, &g_stamp_pool) != VK_SUCCESS) {
++      g_stamp_pool = VK_NULL_HANDLE;
++      return;
++    }
++    g_stamp_frames = 4;
++    EndRenderPass();
++    deferred_command_buffer_.CmdVkResetQueryPool(g_stamp_pool, 0, kMaxStamps);
++    TestStamp("start");
++    rex::SetTestEventsOn(true);
++  }
 +}
  
 -  return IssueCopyReadbackResolvePath();
@@ -5061,8 +5283,44 @@ index 4b9aaf2..39ff1b2 100644
  }
  
  bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
+@@ -4579,6 +4947,7 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
+ 
+   size_t fences_total = submissions_in_flight_fences_.size();
+   size_t fences_awaited = 0;
++  if (await_submission > submission_completed_) rex::AddTestEvent("fence wait");
+   if (await_submission > submission_completed_) {
+     // Waiting on many fences in one call fails on some drivers, so wait in chunks.
+     constexpr size_t kFenceWaitChunkSize = 32;
+@@ -4873,7 +5242,16 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
+   return true;
+ }
+ 
++void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
++  if (!attempt && rex::AreTestEventsOn()) rex::AddTestEvent(address ? std::format("commands wait for {} {:X}", is_memory ? "memory" : "register", address) : "commands: none left");
++}
++
++void VulkanCommandProcessor::ReturnFromWait(bool /*is_memory*/, u32 address, u32 attempt) {
++  if (!address && !attempt && rex::AreTestEventsOn()) rex::AddTestEvent("commands: more came");
++}
++
+ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
++  rex::AddTestEvent(is_swap ? "submit, end of the frame" : "submit");
+   REX_PROFILE_SCOPE("Submission");
+   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
+@@ -5079,8 +5457,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+     {
+       gpu::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
+           vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
++      rex::AddTestEvent("submit: has the queue");
+       submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
+     }
++    rex::AddTestEvent("submit: done");
+     if (submit_result != VK_SUCCESS) {
+ #ifdef REXGLUE_ENABLE_PROFILING
+       gpu_profile_zones_->Stop();
 diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
-index 10e5078..460d41b 100644
+index 10e5078..26c1036 100644
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
 @@ -213,6 +213,8 @@ class VulkanCommandProcessor : public CommandProcessor {
@@ -5074,14 +5332,69 @@ index 10e5078..460d41b 100644
    bool SubmitBarriers(bool force_end_render_pass);
  
    /**
-@@ -462,6 +464,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+@@ -277,6 +279,9 @@ class VulkanCommandProcessor : public CommandProcessor {
+   void SetViewport(const VkViewport& viewport);
+   void SetScissor(const VkRect2D& scissor);
+ 
++  /** While a frame is recorded: the time when the GPU is through with everything so far. */
++  void TestStamp(std::string label);
++
+  protected:
+   bool SetupContext() override;
+   void ShutdownContext() override;
+@@ -462,6 +467,10 @@ class VulkanCommandProcessor : public CommandProcessor {
  
    void ClearTransientDescriptorPools();
    bool IssueCopyReadbackResolvePath();
 +  void CopySmallScaledResolve(u32 address, u32 length);
++  void TestTimesFrame();
++  void PrepareForWait(bool is_memory = false, u32 address = 0, u32 attempt = 0) override;
++  void ReturnFromWait(bool is_memory = false, u32 address = 0, u32 attempt = 0) override;
    bool IssueDrawMemexportReadbackFullPath(u32 total_size);
    bool IssueDrawMemexportReadbackFastPath(u32 total_size);
  
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+index 3415503..85c9b00 100644
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.cpp
+@@ -193,6 +193,11 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer) {
+         dfn.vkCmdEndQuery(command_buffer, args.query_pool, args.query);
+       } break;
+ 
++      case Command::kVkWriteTimestamp: {
++        auto& args = *reinterpret_cast<const ArgsVkEndQuery*>(stream);
++        dfn.vkCmdWriteTimestamp(command_buffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, args.query_pool, args.query);
++      } break;
++
+       case Command::kVkEndRenderPass:
+         dfn.vkCmdEndRenderPass(command_buffer);
+         break;
+diff --git a/src/gpu/xenos/vulkan/deferred_command_buffer.h b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+index 6f19f47..9ac1950 100644
+--- a/src/gpu/xenos/vulkan/deferred_command_buffer.h
++++ b/src/gpu/xenos/vulkan/deferred_command_buffer.h
+@@ -275,6 +275,13 @@ class DeferredCommandBuffer {
+     args.query = query;
+   }
+ 
++  void CmdVkWriteTimestamp(VkQueryPool query_pool, u32 query) {
++    auto& args = *reinterpret_cast<ArgsVkEndQuery*>(
++        WriteCommand(Command::kVkWriteTimestamp, sizeof(ArgsVkEndQuery)));
++    args.query_pool = query_pool;
++    args.query = query;
++  }
++
+   void CmdVkEndRenderPass() { WriteCommand(Command::kVkEndRenderPass, 0); }
+ 
+   // Requires VK_KHR_dynamic_rendering or Vulkan 1.3.
+@@ -402,6 +409,7 @@ class DeferredCommandBuffer {
+     kVkDraw,
+     kVkDrawIndexed,
+     kVkEndQuery,
++    kVkWriteTimestamp,
+     kVkEndRenderPass,
+     kVkBeginRendering,
+     kVkEndRendering,
 diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
 index aa88f61..b6a6005 100644
 --- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
@@ -5129,7 +5442,7 @@ index aa88f61..b6a6005 100644
        // Before the pending flag is cleared, so the next draw sees the failure.
        creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
-index 05ae525..4648da3 100644
+index 05ae525..a0aa71a 100644
 --- a/src/gpu/xenos/vulkan/render_target_cache.cpp
 +++ b/src/gpu/xenos/vulkan/render_target_cache.cpp
 @@ -9,6 +9,7 @@
@@ -5169,7 +5482,7 @@ index 05ae525..4648da3 100644
    if (!resolve_info.coordinate_info.width_div_8 || !resolve_info.height_div_8) {
      return true;
    }
-@@ -1131,6 +1147,7 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+@@ -1131,11 +1147,13 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                                                           dump_pitch, shared_memory, texture_cache);
            }
          }
@@ -5177,7 +5490,13 @@ index 05ae525..4648da3 100644
          if (!direct_resolved &&
              !DumpRenderTargets(dump_base, dump_row_length_used, dump_rows, dump_pitch)) {
            REXGPU_FAIL(false,
-@@ -1244,7 +1261,9 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
+                       "VulkanRenderTargetCache: Failed to dump host render targets for resolve");
+         }
++        command_processor_.TestStamp("dump");
+       }
+ 
+       if (direct_resolved) {
+@@ -1244,7 +1262,9 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
                    sizeof(copy_shader_constants), &copy_shader_constants);
              }
              command_processor_.SubmitBarriers(true);
@@ -5313,6 +5632,26 @@ index 6da1f94..24b97b2 100644
    bool scaled_resolve_buffer_sparse_ = false;
    u32 scaled_resolve_buffer_memory_type_ = UINT32_MAX;
    std::vector<VkDeviceMemory> scaled_resolve_buffer_memory_;
+diff --git a/src/gpu/xenos/xenos_graphics_driver_base.cpp b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+index f16dd77..593e81b 100644
+--- a/src/gpu/xenos/xenos_graphics_driver_base.cpp
++++ b/src/gpu/xenos/xenos_graphics_driver_base.cpp
+@@ -21,6 +21,7 @@
+ #include <mutex>
+ #include <utility>
+ 
++#include <rex/test_events.h>
+ #include <rex/string/text.h>
+ #include "gpu/xenos/command_processor.h"
+ #include "gpu/xenos/vblank_pacing.h"
+@@ -305,6 +306,7 @@ void XenosGraphicsDriverBase::DispatchInterruptCallback(u32 source, u32 cpu) {
+ }
+ 
+ void XenosGraphicsDriverBase::MarkVblank() {
++  if (rex::AreTestEventsOn()) rex::AddTestEvent("vblank");
+   DispatchInterruptCallback(0, 2);
+ }
+ 
 diff --git a/src/hid/CMakeLists.txt b/src/hid/CMakeLists.txt
 index 268e65d..acd4ff4 100644
 --- a/src/hid/CMakeLists.txt
@@ -5679,6 +6018,32 @@ index c7c9e48..a566102 100644
    if (!unwatch_exact_range) {
      unwatch_first = std::min(unwatch_first, physical_address_start);
      unwatch_last = std::max(unwatch_last, physical_address_start + physical_length - 1);
+diff --git a/src/kernel/object/object.cpp b/src/kernel/object/object.cpp
+index de1f90e..7323e5c 100644
+--- a/src/kernel/object/object.cpp
++++ b/src/kernel/object/object.cpp
+@@ -22,6 +22,9 @@
+ 
+ #include <rex/assert.h>
+ #include <rex/chrono.h>
++#include <rex/test_events.h>
++#include <rex/kernel/thread_state.h>
++#include <format>
+ #include <rex/kernel/title_runtime.h>
+ #include <rex/kernel/object/object_block.h>
+ #include <rex/kernel/object/kernel_object.h>
+@@ -97,9 +100,11 @@ auto WaitGuest(u32 alertable, std::chrono::milliseconds timeout, Wait wait,
+   using clock = std::chrono::steady_clock;
+   const bool infinite = timeout == std::chrono::milliseconds::max();
+   const auto deadline = infinite ? clock::time_point::max() : clock::now() + timeout;
++  const double started = rex::AreTestEventsOn() ? rex::TestClock() : 0;
+   while (true) {
+     auto result = wait(timeout);
+     if (!is_callback(result)) {
++      if (started && rex::TestClock() - started > 0.2) rex::AddTestEvent(std::format("waited {:.2f} ms", rex::TestClock() - started));
+       return result;
+     }
+     KernelThread::CheckStop();
 diff --git a/src/kernel/xboxkrnl/xboxkrnl_io.cpp b/src/kernel/xboxkrnl/xboxkrnl_io.cpp
 index b670ad6..8d4c0c6 100644
 --- a/src/kernel/xboxkrnl/xboxkrnl_io.cpp
@@ -5703,6 +6068,28 @@ index b670ad6..8d4c0c6 100644
    REXKRNL_TRACE(
        "NtCreateFile "
        "path={} access={:#x} attrs={:#x} share={:#x} disp={:#x} options={:#x}",
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+index 27c3401..450803b 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -18,6 +18,7 @@
+ #include <memory>
+ #include <vector>
+ 
++#include <rex/test_events.h>
+ #include <rex/chrono.h>
+ #include <rex/kernel/types/status.h>
+ #include <rex/kernel/types/thread.h>
+@@ -351,7 +352,9 @@ u32 KeDelayExecutionThread_entry(u32 processor_mode, u32 alertable, MappedU64 in
+     return X_STATUS_USER_APC;
+   }
+ 
++  const double started = rex::AreTestEventsOn() ? rex::TestClock() : 0;
+   X_STATUS result = thread->Delay(processor_mode, alertable, *interval_ptr);
++  if (started) rex::AddTestEvent("slept " + std::to_string(rex::TestClock() - started) + " ms");
+ 
+   if (alertable && result == X_STATUS_USER_APC) {
+     thread->DeliverAPCs();
 diff --git a/src/kernel/xma/context.cpp b/src/kernel/xma/context.cpp
 index bc641a1..6b2612c 100644
 --- a/src/kernel/xma/context.cpp
