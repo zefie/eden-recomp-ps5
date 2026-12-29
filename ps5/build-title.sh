@@ -10,6 +10,8 @@ P=$(cd "$(dirname "$0")/.." && pwd); O=$(cd "$P/../super-odyssey-ps5" && pwd); G
 sdk=$(readlink -f "${PS5_PAYLOAD_SDK:-$O/.deps/ps5/sdk-with-platform}"); export PS5_PAYLOAD_SDK=$sdk
 native=$O/ps5/tooling/native; build=$P/build/ps5-title; app=$build/dist/PPSA58411; L=$P/build/ps5-rex/lib
 mkdir -p $build/obj $build/stubs
+# The engine is a build of its own: without this step its changes would not be in the title.
+ninja -C $P/build/ps5-rex > $build/engine.log 2>&1 || { tail -30 $build/engine.log; echo "the engine did not build"; exit 1; }
 cc18() { sh $O/ps5/tooling/prospero-clang18 "$@"; }
 tool=$build/ps5-native-tool
 [ -x $tool ] || clang++-18 -std=c++20 -O2 $native/{native_app_builder,self_container,elf_object,sce_module_writer}.cpp -lz -o $tool

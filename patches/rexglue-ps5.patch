@@ -4225,7 +4225,7 @@ index d51d7ca..60fea3a 100644
    spv::Id normal_biased_f32 = builder.createBinOp(spv::Op::OpISub, type_uint, f32_scalar,
                                                    builder.makeUintConstant(UINT32_C(124) << 23));
 diff --git a/src/gpu/xenos/pipeline/texture/cache.cpp b/src/gpu/xenos/pipeline/texture/cache.cpp
-index 85f8f8b..e0c5063 100644
+index 85f8f8b..794eb7b 100644
 --- a/src/gpu/xenos/pipeline/texture/cache.cpp
 +++ b/src/gpu/xenos/pipeline/texture/cache.cpp
 @@ -9,6 +9,7 @@
@@ -4236,7 +4236,23 @@ index 85f8f8b..e0c5063 100644
  #include <algorithm>
  #include <array>
  #include <cstdint>
-@@ -415,6 +416,22 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled)
+@@ -389,6 +390,15 @@ void TextureCache::BeginFrame() {
+   ResetTextureBindings();
+ }
+ 
++void TextureCache::UnmarkRangeAsScaledResolved(u32 start_unscaled, u32 length_unscaled) {
++  if (!IsDrawResolutionScaled() || !length_unscaled) return;
++  start_unscaled &= 0x1FFFFFFF;
++  auto watch_lock = GetSharedMemory().AcquireLock();
++  for (u32 page = start_unscaled >> 12; page <= (start_unscaled + length_unscaled - 1) >> 12; ++page) {
++    scaled_resolve_pages_[page >> 5] &= ~(UINT32_C(1) << (page & 31));
++  }
++}
++
+ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled) {
+   if (length_unscaled == 0) {
+     return;
+@@ -415,6 +425,22 @@ void TextureCache::MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled)
      }
    }
  
@@ -4259,7 +4275,7 @@ index 85f8f8b..e0c5063 100644
    // Toggling a texture between scaled and unscaled relies on this invalidation.
    GetSharedMemory().RangeWrittenByGPU(start_unscaled, length_unscaled);
  }
-@@ -1419,6 +1436,7 @@ bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled
+@@ -1419,6 +1445,7 @@ bool TextureCache::IsRangeScaledResolved(u32 start_unscaled, u32 length_unscaled
    u32 l2_block_first = block_first >> 6;
    u32 l2_block_last = block_last >> 6;
    auto watch_lock = GetSharedMemory().AcquireLock();
@@ -4267,7 +4283,7 @@ index 85f8f8b..e0c5063 100644
    for (u32 i = l2_block_first; i <= l2_block_last; ++i) {
      u64 l2_block = scaled_resolve_pages_l2_[i];
      if (i == l2_block_first) {
-@@ -1487,6 +1505,7 @@ void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 addre
+@@ -1487,6 +1514,7 @@ void TextureCache::ScaledResolveGlobalWatchCallback(u32 address_first, u32 addre
        if (resolve_block_index == resolve_block_last && (resolve_page_last & 31) != 31) {
          resolve_keep_bits |= ~((UINT32_C(1) << ((resolve_page_last & 31) + 1)) - 1);
        }
@@ -4275,6 +4291,36 @@ index 85f8f8b..e0c5063 100644
        scaled_resolve_pages_[resolve_block_index] &= resolve_keep_bits;
        if (scaled_resolve_pages_[resolve_block_index] == 0) {
          scaled_resolve_pages_l2_[i] &= ~(UINT64_C(1) << resolve_block_relative_index);
+diff --git a/src/gpu/xenos/pipeline/texture/cache.h b/src/gpu/xenos/pipeline/texture/cache.h
+index d82ff14..fb441f5 100644
+--- a/src/gpu/xenos/pipeline/texture/cache.h
++++ b/src/gpu/xenos/pipeline/texture/cache.h
+@@ -81,6 +81,8 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
+   virtual void BeginFrame();
+ 
+   void MarkRangeAsResolved(u32 start_unscaled, u32 length_unscaled);
++  /** The range holds 1x data again after a scaled resolve: textures are loaded from the shared memory. */
++  void UnmarkRangeAsScaledResolved(u32 start_unscaled, u32 length_unscaled);
+   /** Allocates the memory backing the range in the scaled resolve address space. */
+   virtual bool CommitScaledResolveMemory(u32 /*start_unscaled*/, u32 /*length_unscaled*/,
+                                          u32 /*length_scaled_alignment_log2*/ = 0) {
+diff --git a/src/gpu/xenos/shaders/resolve_downscale.cs.hlsl b/src/gpu/xenos/shaders/resolve_downscale.cs.hlsl
+index 339c03d..fbbdb6a 100644
+--- a/src/gpu/xenos/shaders/resolve_downscale.cs.hlsl
++++ b/src/gpu/xenos/shaders/resolve_downscale.cs.hlsl
+@@ -108,6 +108,12 @@ void main(uint3 xe_group_id : SV_GroupID, uint3 xe_thread_id_in_group : SV_Group
+   XE_BRANCH if (xe_downscale_half_pixel_offset != 0u && scale_xy > 1u) {
+     sample_x = xe_downscale_scale_x >> 1u;
+     sample_y = xe_downscale_scale_y >> 1u;
++    // 2: the last sample, which passes shifted by the half pixel offset still
++    // take from the texel that the 1x pixel would read.
++    XE_BRANCH if (xe_downscale_half_pixel_offset == 2u) {
++      sample_x = xe_downscale_scale_x - 1u;
++      sample_y = xe_downscale_scale_y - 1u;
++    }
+   }
+ 
+   uint src_offset =
 diff --git a/src/gpu/xenos/shaders/resolve_full.hlsli b/src/gpu/xenos/shaders/resolve_full.hlsli
 index f9c45d5..1846472 100644
 --- a/src/gpu/xenos/shaders/resolve_full.hlsli
@@ -4633,20 +4679,21 @@ index fdf2b37..da24c80 100644
  
    GeometryShaderKey() : key(0) { REX_STATIC_ASSERT_SIZE(*this, sizeof(key)); }
 diff --git a/src/gpu/xenos/vulkan/command_processor.cpp b/src/gpu/xenos/vulkan/command_processor.cpp
-index 4b9aaf2..f5f832d 100644
+index 4b9aaf2..39ff1b2 100644
 --- a/src/gpu/xenos/vulkan/command_processor.cpp
 +++ b/src/gpu/xenos/vulkan/command_processor.cpp
-@@ -9,7 +9,9 @@
+@@ -9,7 +9,10 @@
   * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
   */
  
++#include <map>
 +#include <set>
  #include <algorithm>
 +#include <cstdlib>
  #include <array>
  #include <bit>
  #include <cstdint>
-@@ -1843,8 +1845,124 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
+@@ -1843,8 +1846,124 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
    gamma_ramp_pwl_current_frame_ = UINT32_MAX;
  }
  
@@ -4771,7 +4818,7 @@ index 4b9aaf2..f5f832d 100644
    REX_PROFILE_SCOPE("Swap");
    REX_PROFILE_PLOT_F64("GPU busy time (ms)", gpu_profile_zones_->TakeBusyMilliseconds());
    vertex_buffers_in_sync_[0] = 0;
-@@ -1969,7 +2087,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
+@@ -1969,7 +2088,7 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
            frontbuffer_width_scaled, frontbuffer_height_scaled);
      }
    }
@@ -4780,7 +4827,7 @@ index 4b9aaf2..f5f832d 100644
        "XELOG_GPU PRESENT: swap_texture_view={:p} packet_size={}x{} src_size={}x{} "
        "src_unscaled={}x{} guest_output_size={}x{} format={}",
        static_cast<void*>(swap_texture_view), frontbuffer_width, frontbuffer_height,
-@@ -2591,6 +2709,16 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
+@@ -2591,6 +2710,16 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
    return true;
  }
  
@@ -4797,7 +4844,7 @@ index 4b9aaf2..f5f832d 100644
  bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
    REX_ASSERT(submission_open_);
    SplitPendingBarrier();
-@@ -3123,6 +3251,30 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
+@@ -3123,6 +3252,41 @@ Shader* VulkanCommandProcessor::LoadShader(xenos::ShaderType shader_type,
  
  bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index_count,
                                         IndexBuffer* index_buffer_info, bool major_mode_explicit) {
@@ -4806,6 +4853,17 @@ index 4b9aaf2..f5f832d 100644
 +  if (const_log && active_vertex_shader_) {
 +    const xenos::RegisterFile& r = *register_file_;
 +    const u64 hash = active_vertex_shader_->GetUcodeDataHash() >> 32;
++    if (hash == 0x0E169990) {  // garden points: positions, colors, constants
++      std::fprintf(const_log, "%u points %u", g_test_frame, index_count);
++      for (u32 v = 0; v < 2; ++v) {
++        const u32 f0 = r[0x4800 + (95 - v) * 2], f1 = r[0x4800 + (95 - v) * 2 + 1], each = v ? 1 : 2;
++        const u32* const data = GetPhysicalForRead<u32>(physical_memory_, f0 & 0x1FFFFFFC, 400 * each * 4);
++        std::fprintf(const_log, " vf%u %08X %08X", v, f0, f1);
++        for (u32 k = 0; data && k < 400 * each; ++k) std::fprintf(const_log, "%c%08X", k % each ? '_' : ' ', std::byteswap(data[k]));
++      }
++      for (u32 k = 0; k < 9 * 4; ++k) std::fprintf(const_log, "%s%.5g", k % 4 ? "," : " c ", std::bit_cast<f32>(r[0x4000 + k]));
++      std::fputc('\n', const_log);
++    }
 +    if (hash == 0x819D2595) {  // the streams' list: 20 floats each, sums and maxima of each column
 +      const u32 f0 = r[0x4800 + 93 * 2], f1 = r[0x4800 + 93 * 2 + 1];  // vf2 counts from the last one
 +      const u32 address = f0 & 0x1FFFFFFC, dwords = std::min((f1 >> 2) & 0xFFFFFF, 20u * 4096);
@@ -4828,7 +4886,7 @@ index 4b9aaf2..f5f832d 100644
    const xenos::RegisterFile& regs = *register_file_;
    auto draw_fail = [&](const char* stage) {
      auto vgt_draw_initiator = regs.Get<xenos::reg::VGT_DRAW_INITIATOR>();
-@@ -3200,6 +3352,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3200,6 +3364,12 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
        return true;
      }
    }
@@ -4841,7 +4899,7 @@ index 4b9aaf2..f5f832d 100644
    if (memexport_used_pixel) {
      if (!device_properties.fragmentStoresAndAtomics) {
        REXGPU_FAIL(false,
-@@ -3395,6 +3553,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3395,6 +3565,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
    // Reload the handle state to see creation that finished or failed since configuration.
    pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
                                                  &pipeline_is_placeholder);
@@ -4853,7 +4911,7 @@ index 4b9aaf2..f5f832d 100644
    if (pipeline_is_placeholder) {
      REX_PERF_INC("async_placeholder_draws_skipped");
      frame_used_async_placeholder_pipeline_ = true;
-@@ -3657,14 +3820,25 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
+@@ -3657,14 +3832,25 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
  
    if (memexport_whole_memory) {
      // An export may write outside the known streams, so invalidation covers all of memory.
@@ -4881,7 +4939,7 @@ index 4b9aaf2..f5f832d 100644
    if (IsReadbackMemexportEnabled() && !memexport_ranges_.empty()) {
      u32 memexport_total_size = 0;
      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-@@ -3923,13 +4097,34 @@ bool VulkanCommandProcessor::IssueCopy() {
+@@ -3923,13 +4109,118 @@ bool VulkanCommandProcessor::IssueCopy() {
  
    ReadbackResolveMode readback_mode =
        GetReadbackResolveMode(GetVulkanSettings().readback_resolve.Get());
@@ -4895,6 +4953,14 @@ index 4b9aaf2..f5f832d 100644
 -                                         written_address, written_length);
 +    const bool resolved = render_target_cache_->Resolve(physical_memory_, *shared_memory_, *texture_cache_,
 +                                                        written_address, written_length);
++    static const bool copy_log = std::getenv("REX_COPY_LOG") != nullptr;  // for tests: every copy out of small surfaces
++    if (copy_log && resolved && ((*register_file_)[0x2000] & 0x3FFF) <= 640) {
++      const xenos::RegisterFile& r = *register_file_;
++      static std::map<u64, u32> seen;
++      const u64 key = u64(r[0x2319]) << 32 | (r[0x231B] ^ r[0x2318] << 20);
++      if (seen[key]++ < 2) std::fprintf(stderr, "[copy] %u dest %08X written %08X+%X control %08X info %08X pitch %08X color %08X %08X %08X surf %08X\n", g_test_frame, r[0x2319], written_address, written_length, r[0x2318], r[0x231B], r[0x231A], r[0x2001], r[0x2003], r[0x2004], r[0x2000]);
++    }
++    if (resolved && written_length) CopySmallScaledResolve(written_address, written_length);
 +    if (g_gpu_test == 4) (void)AwaitAllQueueOperationsCompletion();
 +    return resolved;
 +  }
@@ -4914,14 +4980,89 @@ index 4b9aaf2..f5f832d 100644
 +      std::fprintf(stderr, "[data] %u %08X pitch %08X info %08X color %08X %s\n", g_test_frame, at, pitch, info, (*register_file_)[0x2001], text.c_str());
 +    }
    }
--
--  return IssueCopyReadbackResolvePath();
 +  return copied;
++}
+ 
+-  return IssueCopyReadbackResolvePath();
++void VulkanCommandProcessor::CopySmallScaledResolve(u32 address, u32 length) {
++  // With a resolution scale, copies out of the render targets go to a scaled buffer that only textures read. Titles also
++  // compute vertices in small surfaces, such as the positions of particles: those are needed in the shared memory.
++  static const bool leave_out = std::getenv("REX_NO_SMALL_COPY") != nullptr;  // for tests
++  if (leave_out || !texture_cache_->IsDrawResolutionScaled() || ((*register_file_)[0x2000] & 0x3FFF) > 320 ||
++      resolve_downscale_pipeline_ == VK_NULL_HANDLE) {
++    return;
++  }
++  const auto dest_info = register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>();
++  const u32 bits = xenos::FormatInfo::Get(static_cast<u32>(dest_info.copy_dest_format))->bits_per_pixel;
++  if (bits != 32 && bits != 64) return;
++  // Pictures, such as the steps of a bloom, stay scaled.
++  switch (dest_info.copy_dest_format) {
++    case xenos::ColorFormat::k_16_16_16_16_FLOAT:
++    case xenos::ColorFormat::k_32_32_FLOAT:
++    case xenos::ColorFormat::k_16_16_FLOAT:
++    case xenos::ColorFormat::k_32_FLOAT:
++      break;
++    default:
++      return;
++  }
++  const u32 pixel_size_log2 = bits == 64 ? 3 : 2, tile_size = 32 * 32 << pixel_size_log2;
++  // Whole tiles only, and nothing beyond what was resolved is written.
++  if (length % tile_size || address & 0xFF) {
++    static bool logged = false;
++    if (!logged) REXGPU_WARN("Small scaled resolve {:08X}+{:X} is not made of whole tiles", address, length);
++    logged = true;
++    return;
++  }
++  u64 scaled_start = 0, scaled_length = 0;
++  if (!texture_cache_->GetScaledResolveRange(address, length, 0, scaled_start, scaled_length) || !scaled_length ||
++      scaled_start & 0xFF || !shared_memory_->RequestRange(address, length)) {
++    return;
++  }
++  const VkDescriptorSet descriptor_set = AllocateSingleTransientDescriptor(SingleTransientDescriptorLayout::kStorageBufferPairCompute);
++  if (descriptor_set == VK_NULL_HANDLE) return;
++  VkDescriptorBufferInfo buffers[2] = {};
++  buffers[0].buffer = texture_cache_->GetScaledResolveBuffer();
++  // Only this part: the whole buffer is close to 4 GB at 3x3, more than some drivers can address from its start.
++  buffers[0].offset = scaled_start;
++  buffers[0].range = scaled_length;
++  buffers[1].buffer = shared_memory_->GetBuffer();
++  buffers[1].offset = address;
++  buffers[1].range = length;
++  VkWriteDescriptorSet writes[2] = {};
++  for (u32 i = 0; i < 2; ++i) {
++    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++    writes[i].dstSet = descriptor_set;
++    writes[i].dstBinding = i;
++    writes[i].descriptorCount = 1;
++    writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++    writes[i].pBufferInfo = &buffers[i];
++  }
++  const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
++  vulkan_device->GetFunctions().vkUpdateDescriptorSets(vulkan_device->GetDevice(), 2, writes, 0, nullptr);
++  texture_cache_->UseScaledResolveBufferForRead();
++  shared_memory_->Use(VulkanSharedMemory::Usage::kComputeWrite, std::pair<u32, u32>(address, length));
++  SubmitBarriers(true);
++  BindExternalComputePipeline(resolve_downscale_pipeline_);
++  ResolveDownscaleConstants constants;
++  constants.scale_x = texture_cache_->GetDrawResolutionScaleX();
++  constants.scale_y = texture_cache_->GetDrawResolutionScaleY();
++  constants.pixel_size_log2 = pixel_size_log2;
++  constants.tile_count = length / tile_size;
++  constants.source_offset_bytes = 0;
++  constants.half_pixel_offset = 2;  // the last sample of each scaled pixel
++  deferred_command_buffer_.CmdVkPushConstants(resolve_downscale_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(constants), &constants);
++  deferred_command_buffer_.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, resolve_downscale_pipeline_layout_, 0, 1, &descriptor_set, 0, nullptr);
++  deferred_command_buffer_.CmdVkDispatch(constants.tile_count, 1, 1);
++  // The next pass must read the 1x data too. Passes that read their own last result drift by a host pixel each time in the
++  // scaled data, as the half pixel offset is a whole host pixel or more there, until all particles are copies of a few.
++  texture_cache_->UnmarkRangeAsScaledResolved(address, length);
++  static std::set<u32> seen;
++  if (seen.size() < 64 && seen.insert(address).second) REXGPU_DEBUG("Small scaled resolve {:08X}+{:X} copied, {} bits", address, length, bits);
  }
  
  bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
 diff --git a/src/gpu/xenos/vulkan/command_processor.h b/src/gpu/xenos/vulkan/command_processor.h
-index 10e5078..83f810b 100644
+index 10e5078..460d41b 100644
 --- a/src/gpu/xenos/vulkan/command_processor.h
 +++ b/src/gpu/xenos/vulkan/command_processor.h
 @@ -213,6 +213,8 @@ class VulkanCommandProcessor : public CommandProcessor {
@@ -4933,11 +5074,40 @@ index 10e5078..83f810b 100644
    bool SubmitBarriers(bool force_end_render_pass);
  
    /**
+@@ -462,6 +464,7 @@ class VulkanCommandProcessor : public CommandProcessor {
+ 
+   void ClearTransientDescriptorPools();
+   bool IssueCopyReadbackResolvePath();
++  void CopySmallScaledResolve(u32 address, u32 length);
+   bool IssueDrawMemexportReadbackFullPath(u32 total_size);
+   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
+ 
 diff --git a/src/gpu/xenos/vulkan/pipeline_cache.cpp b/src/gpu/xenos/vulkan/pipeline_cache.cpp
-index aa88f61..b206ff3 100644
+index aa88f61..b6a6005 100644
 --- a/src/gpu/xenos/vulkan/pipeline_cache.cpp
 +++ b/src/gpu/xenos/vulkan/pipeline_cache.cpp
-@@ -1655,6 +1655,10 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
+@@ -9,6 +9,9 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <thread>
++#include <cstdlib>
++#include <chrono>
+ #include <algorithm>
+ 
+ #ifndef XXH_INLINE_ALL
+@@ -891,6 +894,10 @@ bool VulkanPipelineCache::ConfigurePipeline(
+   bool async_allowed = draw_state::IsAsyncPipelineCreationAllowed(
+       vertex_shader->GetShader(), pixel_shader ? &pixel_shader->GetShader() : nullptr,
+       transfer_skipped);
++  // Small surfaces hold data that later frames build on, such as the first positions of particles, which titles draw only
++  // once: a draw to them is never left out. The pitch is in samples.
++  static const bool leave_out_small = std::getenv("REX_LEAVE_OUT_SMALL") != nullptr;  // for tests: as before
++  if ((register_file_[0x2000] & 0x3FFF) <= 640 && !leave_out_small) async_allowed = false;
+   // A pipeline queued before must not skip a draw that needs it now.
+   auto await_if_queued = [&](const Pipeline& queued) {
+     if (!async_allowed && queued.is_placeholder.load(std::memory_order_acquire)) {
+@@ -1655,6 +1662,10 @@ bool VulkanPipelineCache::TryGetPipelineCreationArgumentsForDescription(
    if (GetGeometryShaderKey(description.geometry_shader, description.provoking_vertex_last != 0,
                             vertex_shader_modification, pixel_shader_modification,
                             geometry_shader_key)) {
@@ -4948,6 +5118,16 @@ index aa88f61..b206ff3 100644
      geometry_shader = GetGeometryShader(geometry_shader_key);
      if (geometry_shader == VK_NULL_HANDLE) {
        return fail("geometry_shader_unavailable");
+@@ -2226,6 +2237,9 @@ void VulkanPipelineCache::CreationThread(size_t thread_index) {
+       ++creation_threads_busy_;
+     }
+ 
++    // REX_SLOW_PIPELINES=MS, for tests: a slow shader compiler
++    static const int slow = std::getenv("REX_SLOW_PIPELINES") ? std::atoi(std::getenv("REX_SLOW_PIPELINES")) : 0;
++    if (slow) std::this_thread::sleep_for(std::chrono::milliseconds(slow));
+     if (!CreatePipeline(creation_arguments)) {
+       // Before the pending flag is cleared, so the next draw sees the failure.
+       creation_arguments.pipeline->second.pipeline.store(VK_NULL_HANDLE, std::memory_order_release);
 diff --git a/src/gpu/xenos/vulkan/render_target_cache.cpp b/src/gpu/xenos/vulkan/render_target_cache.cpp
 index 05ae525..4648da3 100644
 --- a/src/gpu/xenos/vulkan/render_target_cache.cpp

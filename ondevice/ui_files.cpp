@@ -188,6 +188,16 @@ void Change(Record& r) {
   if (is(u"ArchiveSelect", {u"n13", u"n14", u"n15", u"n25"}) || is(u"Leaderboard", {u"n11", u"n13"})) {
     if (const size_t at = r.text.find(u" ("); at != Text::npos) r.text.resize(at);
   }
+  // "(This feature is only available when using the Controller.)", with the full stop that may follow it kept
+  if (is(u"ClapSe", {u"n15", u"n16"}) || is(u"SoundEffectSetting", {u"n14", u"n15"})) {
+    const size_t at = r.text.find(u'('), end = r.text.find_last_of(u")\uFF09");
+    if (at != Text::npos && end != Text::npos && end > at) {
+      r.text.erase(at, end + 1 - at);
+      size_t blank = at;
+      while (blank && r.text[blank - 1] == u' ') --blank;
+      r.text.erase(blank, at - blank);
+    }
+  }
   if (is(u"Leaderboard", {u"n64", u"n65"})) {  // the same in the middle of a sentence
     const size_t at = r.text.find(u" ("), end = r.text.find(u')');
     if (at != Text::npos && end != Text::npos && end > at) r.text.erase(at, end + 1 - at);
