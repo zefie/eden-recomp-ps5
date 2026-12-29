@@ -19,11 +19,24 @@ It runs on a jailbroken PS5. There is no release yet.
 | 1440p | the default, 60 fps |
 | 4K | for testing, with `scale=3` in `args.txt`: 60 fps in the garden, the stages are not measured yet |
 | Online leaderboards | work, on a server of your own |
-| Kinect | not there, and its menu entries are left out |
 
-It also changes what the player sees: PlayStation button pictures and controller, no tutorials in the middle of a stage
-(the one in Options stays), warnings, logos and opening that a button skips, a logo, and port credits. The changed menu
-files are made on the console from the player's disc image.
+## What is different from the Xbox 360 version
+
+The stages, enemies, scoring and music are the original's. These things around them are changed:
+
+- **No Kinect.** It plays with the controller only. The Kinect entries are gone from the main menu, the pause menu, the
+  leaderboards and the button hints. Kinect staff are still named in the credits.
+- **PlayStation instead of Xbox.** The button symbols, the controls page, the garden's help and the controller pictures in
+  the options show a PS5 controller. Texts about Xbox LIVE, gamertags and memory units are reworded, in all six languages.
+- **No tutorials in the middle of a stage.** The original stops the first stages several times to explain things. The
+  tutorial in Options stays, and `tutorial=1` brings back the others.
+- **An intro that can be skipped.** Cross or Options skips each warning, each logo, the story text and the opening movie.
+  With `skip_intro=1` only the warnings are left.
+- **Higher resolution.** It draws in 1440p in place of 720p, or in 4K for testing.
+- **New leaderboards.** They run on a server of your own instead of Xbox LIVE. The friends list is left out.
+- **Additions.** The port's logo plays between the two original ones, and the credits have a few lines for the port.
+
+Your disc image is not changed. The console makes the changed menu files from it at the start.
 
 ## Settings
 
@@ -36,7 +49,8 @@ files are made on the console from the player's disc image.
 - `online=0`: no leaderboards, and nothing is sent
 - `server=https://games.example.org/eden/api.php`: another leaderboard server than the one the app was built for
 - `test_menu=1`: a menu for testing, on L1 + R1 + Options. It starts any stage or area, turns damage off, and records what
-  a frame draws. Results made with its help are not sent to the leaderboards.
+  a frame draws. It also records by itself when a single frame turns white (`flash-1.bin` and so on). Results made with its
+  help are not sent to the leaderboards.
 
 **The leaderboards send your PS5 profile name and your scores** to the server the app was built for. The name is public
 there.
@@ -109,7 +123,7 @@ Copy `build/ps5-title/dist/PPSA58411` to a `homebrew` folder on the console, and
 - `patches/`: changes to ReXGlue and its FFmpeg
 - `art/`: scripts that draw the pictures in `ps5/`
 - `tools/`: scripts for looking into the disc and the program
-- `tests/`: the console's first start, tried on the PC
+- `tests/`: the console's first start and the changed menu files, tried on the PC, and a test of the memory shared with the GPU
 
 ## License
 

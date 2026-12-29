@@ -282,6 +282,7 @@ int main() {
     } else if (line.starts_with("test_menu=1")) {
       setenv("EDEN_TEST_MENU", "1", 1);
       setenv("REX_DRAW_RECORD", (user + "/frame").c_str(), 0);  // the menu's records
+      setenv("REX_FLASH_RECORD", (user + "/flash").c_str(), 0);  // single white frames, by themselves
     } else if (line.starts_with("skip_intro=1")) {
       setenv("EDEN_SKIP_INTRO", "1", 1);
     } else if (line.starts_with("online=0")) {
