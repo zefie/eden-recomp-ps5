@@ -1,0 +1,18 @@
+[project]
+name = "eden"
+sdk_version = "0.16.1"
+game_root = "game"
+hook_sources = ["src"]
+
+[entrypoint]
+file_path = "game/default.xex"
+out_directory_path = "generated/default"
+includes = []
+setjmp_address = 0x83153950
+longjmp_address = 0x83153F00
+
+# A shared tail (addi r4, r4, 80 and a jump) between two functions, reached only by a jump from sub_82A07E08.
+[entrypoint.functions]
+0x830EF968 = { size = 0x8 }
+# A leaf function that analysis ends at its conditional return.
+0x830ED380 = { size = 0x6C }

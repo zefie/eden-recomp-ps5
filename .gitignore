@@ -1,0 +1,34 @@
+# Everything is left out unless it is listed here, so that no game data, code made from the game,
+# player keys or server files can get in by accident.
+/*
+!/.gitignore
+!/.env.example
+!/README.md
+!/LICENSE
+!/CMakeLists.txt
+!/eden_manifest.toml
+!/rexglue-commit.txt
+!/art/
+!/ondevice/
+!/patches/
+!/ps5/
+!/server/
+!/src/
+!/tests/
+!/tools/
+__pycache__/
+# For a private build with the game's code in it, not used anymore
+/ps5/build-gamecode.sh
+/server/config.local.php
+/server/data/*
+!/server/data/.htaccess
+*.log
+*.iso
+*.xex
+*.dds
+*.csa
+*.xma
+*.wmv
+*.raw
+*.cache
+*.sqlite*

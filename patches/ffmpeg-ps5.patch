@@ -1,0 +1,43 @@
+diff --git a/config.h b/config.h
+index b6a504a..8d24493 100644
+--- a/config.h
++++ b/config.h
+@@ -10,6 +10,8 @@
+ #else
+ #include "config_macos_x86_64.h"
+ #endif
++#elif defined(REX_TARGET_PS5)
++#include "config_ps5_x86_64.h"
+ #elif defined(__gnu_linux__)
+ #if defined(__aarch64__)
+ #include "config_linux_aarch64.h"
+diff --git a/config_ps5_x86_64.h b/config_ps5_x86_64.h
+new file mode 100644
+index 0000000..7856f12
+--- /dev/null
++++ b/config_ps5_x86_64.h
+@@ -0,0 +1,24 @@
++/* The Linux x86-64 configuration, less what the PS5 lacks. */
++#include "config_linux_x86_64.h"
++#undef HAVE_ASM_TYPES_H
++#define HAVE_ASM_TYPES_H 0
++#undef HAVE_LINUX_PERF_EVENT_H
++#define HAVE_LINUX_PERF_EVENT_H 0
++#undef HAVE_MALLOC_H
++#define HAVE_MALLOC_H 0
++#undef HAVE_SYS_SOUNDCARD_H
++#define HAVE_SYS_SOUNDCARD_H 0
++#undef HAVE_MEMALIGN
++#define HAVE_MEMALIGN 0
++#undef HAVE_SCHED_GETAFFINITY
++#define HAVE_SCHED_GETAFFINITY 0
++#undef HAVE_SYMVER_GNU_ASM
++#define HAVE_SYMVER_GNU_ASM 0
++#undef HAVE_SYMVER
++#define HAVE_SYMVER 0
++#undef HAVE_PRCTL
++#define HAVE_PRCTL 0
++#undef HAVE_GETAUXVAL
++#define HAVE_GETAUXVAL 0
++#undef CONFIG_ICONV
++#define CONFIG_ICONV 0

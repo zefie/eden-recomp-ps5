@@ -1,0 +1,4 @@
+<FilesMatch "^(config|config\.local|config\.local\.example|admin)\.php$|^(README\.md|test\.sh)$">
+  Require all denied
+</FilesMatch>
+Options -Indexes
